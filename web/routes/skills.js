@@ -1,0 +1,102 @@
+import { api, fmt } from '/web/app.js';
+import { barChart } from '/web/charts.js';
+
+const RANGES = [
+  { key: '7d',  label: '7d',  days: 7 },
+  { key: '30d', label: '30d', days: 30 },
+  { key: '90d', label: '90d', days: 90 },
+  { key: 'all', label: 'All', days: null },
+];
+
+function readRange() {
+  const q = (location.hash.split('?')[1] || '');
+  const m = /(?:^|&)range=([^&]+)/.exec(q);
+  const k = m && decodeURIComponent(m[1]);
+  return RANGES.find(r => r.key === k) || RANGES[1];
+}
+
+function writeRange(key) {
+  const base = (location.hash.replace(/^#/, '').split('?')[0]) || '/skills';
+  location.hash = '#' + base + '?range=' + encodeURIComponent(key);
+}
+
+function sinceIso(range) {
+  if (!range.days) return null;
+  return new Date(Date.now() - range.days * 86400 * 1000).toISOString();
+}
+
+export default async function (root) {
+  const range = readRange();
+  const since = sinceIso(range);
+  const url = '/api/skills' + (since ? '?since=' + encodeURIComponent(since) : '');
+  const skills = await api(url);
+
+  const totalInvocations = skills.reduce((s, r) => s + r.invocations, 0);
+  const totalSessions = new Set(); // not exact — we'd need another query; skip.
+
+  const rangeTabs = `
+    <div class="range-tabs" role="tablist">
+      ${RANGES.map(r => `<button data-range="${r.key}" class="${r.key === range.key ? 'active' : ''}">${r.label}</button>`).join('')}
+    </div>`;
+
+  root.innerHTML = `
+    <div class="flex" style="margin-bottom:14px">
+      <h2 style="margin:0;font-size:16px;letter-spacing:-0.01em">Skills</h2>
+      <span class="muted" style="font-size:12px">${range.days ? `last ${range.days} days` : 'all time'}</span>
+      <div class="spacer"></div>
+      ${rangeTabs}
+    </div>
+
+    <div class="row cols-2">
+      <div class="card kpi"><div class="label">Unique skills used</div><div class="value">${fmt.int(skills.length)}</div></div>
+      <div class="card kpi"><div class="label">Total invocations</div><div class="value">${fmt.int(totalInvocations)}</div></div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h3>Top skills (by attributed tokens)</h3>
+      <p class="muted" style="margin:-4px 0 10px;font-size:12px">Billable tokens spent while each skill was active — the real cost driver, not just how often it fired.</p>
+      <div id="ch-skills" style="height:320px"></div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h3>All skills</h3>
+      <p class="muted" style="margin:-4px 0 14px;font-size:12px"><b>Attributed tokens/cost</b> = billable tokens spent between a skill's invocation and the next skill or your next prompt (the active window). This <b>includes one-time cache writes</b>, so a single turn that wrote a big cache block can dominate — check the <b>turns</b> column: high tokens over 1 turn = one fat cache write, not a recurring cost. <b>Tokens per call</b> is the static size of the skill's <code>SKILL.md</code> — what loads into context each time it fires.</p>
+      <table>
+        <thead><tr>
+          <th>skill</th>
+          <th class="num">invocations</th>
+          <th class="num">attr. turns</th>
+          <th class="num">attributed tokens</th>
+          <th class="num">est. cost</th>
+          <th class="num">tokens per call</th>
+          <th class="num">sessions</th>
+          <th>last used</th>
+        </tr></thead>
+        <tbody>
+          ${skills.map(s => `
+            <tr>
+              <td><span class="badge blur-sensitive">${fmt.htmlSafe(s.skill)}</span></td>
+              <td class="num">${fmt.int(s.invocations)}</td>
+              <td class="num">${fmt.int(s.attributed_turns)}</td>
+              <td class="num">${fmt.int(s.attributed_tokens)}</td>
+              <td class="num">${fmt.usd4(s.attributed_cost_usd)}</td>
+              <td class="num">${s.tokens_per_call == null ? '<span class="muted">—</span>' : fmt.int(s.tokens_per_call)}</td>
+              <td class="num">${fmt.int(s.sessions)}</td>
+              <td class="mono">${fmt.ts(s.last_used)}</td>
+            </tr>`).join('') || '<tr><td colspan="8" class="muted">no skills invoked in this range</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  root.querySelectorAll('.range-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => writeRange(btn.dataset.range));
+  });
+
+  const top = [...skills].sort((a, b) => b.attributed_tokens - a.attributed_tokens).slice(0, 12);
+  barChart(document.getElementById('ch-skills'), {
+    categories: top.map(t => t.skill.length > 26 ? t.skill.slice(0, 25) + '…' : t.skill),
+    values: top.map(t => t.attributed_tokens),
+    color: '#8b5cf6',
+  });
+}
